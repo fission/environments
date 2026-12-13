@@ -25,6 +25,6 @@
     "runtimeVersion": "25",
     "shortDescription": "JVM environment based on Jersey RESTful Web Services framework",
     "status": "Stable",
-    "version": "1.32.0"
+    "version": "1.32.1"
   }
 ]

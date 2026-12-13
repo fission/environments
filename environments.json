@@ -260,7 +260,7 @@
     "runtimeVersion": "25",
     "shortDescription": "JVM environment based on Spring Boot server",
     "status": "Stable",
-    "version": "1.32.0"
+    "version": "1.32.1"
   }
 ]
 ,
@@ -352,7 +352,7 @@
     "runtimeVersion": "25",
     "shortDescription": "JVM environment based on Jersey RESTful Web Services framework",
     "status": "Stable",
-    "version": "1.32.0"
+    "version": "1.32.1"
   }
 ]
 ,

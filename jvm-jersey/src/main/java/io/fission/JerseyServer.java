@@ -2,12 +2,8 @@ package io.fission;
 
 import java.io.File;
 import java.io.IOException;
-import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.util.Enumeration;
-import java.util.jar.JarEntry;
-import java.util.jar.JarFile;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -23,9 +19,7 @@ import javax.ws.rs.core.Response;
 @Path("/")
 public class JerseyServer {
 
-	private static Function<ContainerRequestContext,Response> fn;
-
-	private static final int CLASS_LENGTH = 6;
+	private static volatile Function<ContainerRequestContext, Response> fn;
 
 	private static final Logger logger = Logger.getGlobal();
 
@@ -54,80 +48,33 @@ public class JerseyServer {
 	public Response specialize(FunctionLoadRequest req) {
 
 		long startTime = System.nanoTime();
-		File file = new File(req.getFilepath());
-
-		if (!file.exists()) {
-			return Response.status(Response.Status.BAD_REQUEST).entity("/userfunc/usernot found").build();
+		if (req == null || req.getFilepath() == null || !new File(req.getFilepath()).isFile()) {
+			return Response.status(Response.Status.BAD_REQUEST).entity("Function JAR not found").build();
 		}
-
 		String entryPoint = req.getFunctionName();
-		logger.log(Level.INFO, "Entrypoint class:{0}", entryPoint);
-		if (entryPoint == null) {
-			return Response.status(Response.Status.BAD_REQUEST).entity("Entrypoint class is missing in the JAR or the name is incorrect")
-					.build();
+		if (entryPoint == null || entryPoint.isBlank()) {
+			return Response.status(Response.Status.BAD_REQUEST).entity("Entrypoint class is missing in the function").build();
 		}
 
-		JarFile jarFile = null;
-		ClassLoader cl = null;
+		// Resolve only the entry point. The JVM selects the correct class
+		// version in multi-release JARs and loads dependencies on demand.
+		URLClassLoader loader = null;
 		try {
-
-			jarFile = new JarFile(file);
-			Enumeration<JarEntry> e = jarFile.entries();
-			URL[] urls = { new URL("jar:file:" + file + "!/") };
-
-			// TODO Check if the classloading can be improved for ex. use something like:
-			// Thread.currentThread().setContextClassLoader(cl);
-			if (this.getClass().getClassLoader() == null) {
-				cl = URLClassLoader.newInstance(urls);
-			} else {
-				cl = URLClassLoader.newInstance(urls, this.getClass().getClassLoader());
-			}
-
-			if (cl == null) {
-
-				return Response.status(Response.Status.BAD_REQUEST).entity("Failed to initialize the classloader")
-						.build();
-			}
-
-			// Load all dependent classes from libraries etc.
-			while (e.hasMoreElements()) {
-				JarEntry je = e.nextElement();
-				if (je.isDirectory() || !je.getName().endsWith(".class")) {
-					continue;
-				}
-				String className = je.getName().substring(0, je.getName().length() - CLASS_LENGTH);
-				className = className.replace('/', '.');
-				cl.loadClass(className);
-			}
-
-			// Instantiate the function class
-			fn = (Function) cl.loadClass(entryPoint).newInstance();
-		} catch (MalformedURLException e) {
-			e.printStackTrace(System.err);
-			return Response.status(Response.Status.BAD_REQUEST).entity("Entrypoint class is missing in the function")
-					.build();
-		} catch (ClassNotFoundException e) {
-			e.printStackTrace(System.err);
-			return Response.status(Response.Status.BAD_REQUEST).entity("Error loading Function or dependent class")
-					.build();
-		} catch (InstantiationException e) {
-			e.printStackTrace(System.err);
-			return Response.status(Response.Status.BAD_REQUEST)
-					.entity("Error creating a new instance of function class").build();
-		} catch (IllegalAccessException e) {
-			e.printStackTrace(System.err);
-			return Response.status(Response.Status.BAD_REQUEST)
-					.entity("Error creating a new instance of function class").build();
-		} catch (IOException e) {
-			e.printStackTrace(System.err);
-			return Response.status(Response.Status.BAD_REQUEST).entity("Error reading the JAR file").build();
+			URL jar = new File(req.getFilepath()).toURI().toURL();
+			loader = URLClassLoader.newInstance(new URL[] { jar }, getClass().getClassLoader());
+			fn = loader.loadClass(entryPoint).asSubclass(Function.class).getDeclaredConstructor().newInstance();
+			// Keep the successful loader available for lazy class and resource loads.
+			loader = null;
+		} catch (ReflectiveOperationException | ClassCastException | LinkageError | IOException e) {
+			logger.log(Level.WARNING, "Could not load function entry point", e);
+			return Response.status(Response.Status.BAD_REQUEST).entity("Error loading function entry point or dependent class").build();
 		} finally {
-			try {
-				jarFile.close();
-			} catch (IOException e) {
-				e.printStackTrace(System.err);
-				return Response.status(Response.Status.BAD_REQUEST)
-						.entity("Error closing the file while loading the class").build();
+			if (loader != null) {
+				try {
+					loader.close();
+				} catch (IOException e) {
+					logger.log(Level.WARNING, "Could not close failed function loader", e);
+				}
 			}
 		}
 		long elapsedTime = System.nanoTime() - startTime;

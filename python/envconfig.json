@@ -21,6 +21,6 @@
     "runtimeVersion": "3.13",
     "shortDescription": "Fission Python environment based on Flask framework.",
     "status": "stable",
-    "version": "1.35.0"
+    "version": "1.36.0"
   }
 ]

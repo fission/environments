@@ -16,7 +16,8 @@ inputs:
   kind-config:
     description: 'Kind config file'
     required: false
-    default: 'kind.yaml'
+    # CI uses kubectl port-forward. Local kind.yaml binds host ports 80 and 443.
+    default: '.github/actions/setup-cluster/kind.yaml'
   fission-cli-version:
     description: 'Fission CLI version to install'
     required: false

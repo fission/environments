@@ -12,6 +12,8 @@ source test_env/bin/activate
 
 pip3 install -r requirements.txt
 
+python3 "$DIR/../../test_utils/specialize_env_test.py" python
+
 echo "-- Starting server"
 python3 $DIR/../server.py &
 

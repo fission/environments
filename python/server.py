@@ -3,12 +3,12 @@ import importlib
 import logging
 import os
 import signal
+import threading
 import sys
 import json
 
 from flask import Flask, request, abort
 from gevent.pywsgi import WSGIServer
-import bjoern
 import sentry_sdk
 from sentry_sdk.integrations.flask import FlaskIntegration
 
@@ -71,6 +71,8 @@ class FuncApp(Flask):
 
         # init the class members
         self.userfunc = None
+        self.specializing = threading.Lock()
+        self.env_claimed = False
         self.root = logging.getLogger()
         self.ch = logging.StreamHandler(sys.stdout)
 
@@ -89,21 +91,61 @@ class FuncApp(Flask):
             self.logger.info('Found state.json')
             specialize_info = read_specialize_info()
             self.userfunc = self._load_v2(specialize_info)
-            self.logger.info('Loaded user function {}'.format(specialize_info))
+            self.logger.info('Loaded user function')
 
     def load(self):
-        self.logger.info('/specialize called')
-        # load user function from codepath
-        self.userfunc = import_src('/userfunc/user').main
-        return ""
+        return self.specialize(legacy=True)
 
     def loadv2(self):
-        specialize_info = request.get_json()
-        if check_specialize_info_exists():
-            self.logger.warning("Found state.json, overwriting")
-        self.userfunc = self._load_v2(specialize_info)
-        store_specialize_info(specialize_info)
-        return ""
+        return self.specialize()
+
+    def load_with_env(self):
+        if request.remote_addr not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            return "Local specialization required", 403
+        return self.specialize(with_env=True)
+
+    def specialize(self, legacy=False, with_env=False):
+        # A second request must not enter while the first is importing code.
+        if not self.specializing.acquire(blocking=False):
+            return "Not a generic container", 409
+        try:
+            if self.userfunc is not None or self.env_claimed:
+                return "Not a generic container", 409
+            if legacy:
+                self.userfunc = import_src('/userfunc/user').main
+                return ""
+            info = request.get_json()
+            if not isinstance(info, dict):
+                return "Invalid specialization request", 400
+            if not with_env:
+                if "envVars" in info:
+                    return "Use the local environment endpoint", 400
+                self.userfunc = self._load_v2(info)
+                store_specialize_info(info)
+                return ""
+
+            values = info.pop("envVars", None)
+            if not isinstance(values, dict) or any(
+                not name or "=" in name or "\x00" in name or
+                not isinstance(value, str) or "\x00" in value
+                for name, value in values.items()
+            ):
+                return "Invalid environment", 400
+
+            # Import can leave process state behind even on failure. Never
+            # reuse this container, persist the request or log import errors.
+            self.env_claimed = True
+            try:
+                os.environ.update(values)
+                handler = self._load_v2(info)
+                if not callable(handler):
+                    return "Function load failed", 500
+                self.userfunc = handler
+            except Exception:
+                return "Function load failed", 500
+            return {"envApplied": True}
+        finally:
+            self.specializing.release()
 
     def healthz(self):
         return "", 200
@@ -170,6 +212,7 @@ def main():
 
     app.add_url_rule('/specialize', 'load', app.load, methods=['POST'])
     app.add_url_rule('/v2/specialize', 'loadv2', app.loadv2, methods=['POST'])
+    app.add_url_rule('/v2/specialize-env', 'load_with_env', app.load_with_env, methods=['POST'])
     app.add_url_rule('/healthz', 'healthz', app.healthz, methods=['GET'])
     app.add_url_rule(
         '/',
@@ -200,6 +243,7 @@ def main():
         svc.serve_forever()
     else:
         app.logger.info("Starting bjoern based server")
+        import bjoern
         bjoern.run(app, '0.0.0.0', RUNTIME_PORT, reuse_port=True)
 
 

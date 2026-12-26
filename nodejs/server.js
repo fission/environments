@@ -45,6 +45,8 @@ process.on("uncaughtException", (err) => {
 
 // User function.  Starts out undefined.
 let userFunction;
+let specializing = false;
+let envClaimed = false;
 
 const loadFunction = async (modulepath, funcname) => {
   // Read and load the code. It's placed there securely by the fission runtime.
@@ -133,22 +135,47 @@ const loadFunction = async (modulepath, funcname) => {
     );
     return userFunction;
   } catch (e) {
-    console.error(`user code load error: ${e}`);
+    if (!envClaimed) console.error(`user code load error: ${e}`);
     return e;
   }
 };
 
-const withEnsureGeneric = (func) => {
-  return (req, res) => {
-    // Make sure we're a generic container.  (No reuse of containers.
-    // Once specialized, the container remains specialized.)
-    if (userFunction) {
-      res.status(400).send("Not a generic container");
-      return;
-    }
+const withEnsureGeneric = (func) => async (req, res) => {
+  if (userFunction || specializing || envClaimed) {
+    return res.status(400).send("Not a generic container");
+  }
+  specializing = true;
+  try {
+    await func(req, res);
+  } finally {
+    specializing = false;
+  }
+};
 
-    func(req, res);
-  };
+const specializeWithEnv = async (req, res) => {
+  if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress)) {
+    return res.status(403).send("Local specialization required");
+  }
+  const values = req.body?.envVars;
+  if (!values || typeof values !== "object" || Array.isArray(values) ||
+      Object.entries(values).some(([name, value]) =>
+        !name || name.includes("=") || name.includes("\0") ||
+        typeof value !== "string" || value.includes("\0"))) {
+    return res.status(400).send("Invalid environment");
+  }
+
+  // A failed import can change global state. Do not accept another load.
+  envClaimed = true;
+  try {
+    for (const [name, value] of Object.entries(values)) {
+      process.env[name] = value;
+      if (process.env[name] !== value) throw new Error("Environment rejected");
+    }
+    delete req.body.envVars;
+    await specializeV2(req, res);
+  } catch {
+    res.status(500).send("Function load failed");
+  }
 };
 
 const isFunction = (func) => {
@@ -246,9 +273,10 @@ const specializeV2 = async (req, res) => {
 
   if (isFunction(result)) {
     userFunction = result;
+    if (envClaimed) return res.status(200).json({ envApplied: true });
     res.status(202).send();
   } else {
-    res.status(500).send(JSON.stringify(result));
+    res.status(500).send(envClaimed ? "Function load failed" : JSON.stringify(result));
   }
 };
 
@@ -337,6 +365,7 @@ app.use(express.raw({ limit: bodyParserLimit }));
 app.use(express.text({ type: "text/*", limit: bodyParserLimit }));
 
 app.post("/specialize", withEnsureGeneric(specialize));
+app.post("/v2/specialize-env", withEnsureGeneric(specializeWithEnv));
 app.post("/v2/specialize", withEnsureGeneric(specializeV2));
 
 // Generic route -- all http requests go to the user function.

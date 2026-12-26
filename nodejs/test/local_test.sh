@@ -8,6 +8,8 @@ set -e
 DIR=$(dirname $0)
 ROOT_DIR="$DIR/.."
 
+python3 "$DIR/../../test_utils/specialize_env_test.py" nodejs
+
 # We have to remove symlink for node_modules in tests directory
 if [ -h "$DIR/node_modules" ]; then
   rm "$DIR/node_modules"
